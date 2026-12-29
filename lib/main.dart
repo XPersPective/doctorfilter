@@ -52,6 +52,11 @@ class _DoctorFilterAppState extends ConsumerState<DoctorFilterApp>
   bool _firstFrameReady = false;
   bool _startingAds = false;
   Timer? _adRetry;
+  DateTime? _hiddenAt;
+
+  /// Shorter absences (a permission page, a glance at a message) are not a new
+  /// opening of the app.
+  static const _appOpenMinAway = Duration(seconds: 30);
 
   bool get _mayStartAds =>
       mounted &&
@@ -68,7 +73,10 @@ class _DoctorFilterAppState extends ConsumerState<DoctorFilterApp>
         .read(preferencesDataSourceProvider)
         .isOnboardingDone();
     WidgetsBinding.instance.addObserver(this);
-    ref.listenManual(isProProvider, (_, _) => _syncAds());
+    ref.listenManual(isProProvider, (_, isPro) {
+      if (isPro) AppOpenAdManager.clearPending();
+      _syncAds();
+    });
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       _firstFrameReady = true;
@@ -83,10 +91,26 @@ class _DoctorFilterAppState extends ConsumerState<DoctorFilterApp>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.hidden) _hiddenAt ??= DateTime.now();
     if (state == AppLifecycleState.resumed) {
       ref.read(proStatusProvider.notifier).refresh();
+      final hiddenAt = _hiddenAt;
+      _hiddenAt = null;
+      if (hiddenAt != null &&
+          DateTime.now().difference(hiddenAt) >= _appOpenMinAway) {
+        unawaited(_showPendingAppOpen());
+      }
     }
     _syncAds();
+  }
+
+  /// An ad that loaded too slowly for the last opening belongs to this one.
+  Future<void> _showPendingAppOpen() async {
+    if (!_mayStartAds || _startingAds || _showOnboarding) return;
+    final policy = ref.read(adPolicyProvider.notifier);
+    if (policy.mayShowAppOpen && await AppOpenAdManager.showPending()) {
+      if (mounted) policy.recordAppOpenShown();
+    }
   }
 
   void _syncAds({bool coldStart = false}) {
